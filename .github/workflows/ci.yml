@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets
+
+  windows-x86:
+    name: windows-x86
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: i686-pc-windows-msvc
+      - name: Test and build (Windows x86, remapped paths)
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $flags = @(
+            "-C", "target-feature=+crt-static",
+            "--remap-path-prefix=$($env:USERPROFILE)=/user",
+            "--remap-path-prefix=$cargoHome=/cargo",
+            "--remap-path-prefix=$($env:GITHUB_WORKSPACE)=/src"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+          cargo test --target i686-pc-windows-msvc --lib
+          cargo build --release --target i686-pc-windows-msvc --lib
+      - name: Check all 20 exports
+        shell: pwsh
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          $out = & $dumpbin.FullName /exports target/i686-pc-windows-msvc/release/tdug_plugin.dll | Out-String
+          Write-Output $out
+          $expected = @(
+            "CloseDLL",
+            "ConfigMain",
+            "ControllerCommand",
+            "DllAbout",
+            "DllConfig",
+            "DllTest",
+            "GetDllInfo",
+            "GetKeys",
+            "InitiateControllers",
+            "PluginGetVersion",
+            "PluginShutdown",
+            "PluginStartup",
+            "ReadController",
+            "RomClosed",
+            "RomOpen",
+            "RumbleCommand",
+            "SDL_KeyDown",
+            "SDL_KeyUp",
+            "WM_KeyDown",
+            "WM_KeyUp"
+          )
+          foreach ($sym in $expected) {
+            if ($out -notmatch "\b$sym\b") { throw "Missing required export: $sym" }
+          }
+          Write-Output "Verified all $($expected.Count) required exports."
